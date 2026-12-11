@@ -23,7 +23,7 @@
                                           ├─ /og.png (링크 카드 이미지, 바뀔 때만 Browser Run으로 찍어 D1에 저장)
                                           └─ /sitemap.xml (/ 하나만 싣는다)
 
-GitHub Actions (매일 00:17 KST): D1 기록 ──▶ data/streams.json 커밋 (백업, viewer_samples는 백업하지 않음)
+GitHub Actions (매일 00:17 KST): D1 기록 ──▶ data/streams.json 커밋 (백업, viewer_samples·follower_snapshots는 백업하지 않음)
 ```
 
 ### 수집 (`worker/collect.js`, `worker/run.js`)
@@ -34,6 +34,7 @@ GitHub Actions (매일 00:17 KST): D1 기록 ──▶ data/streams.json 커밋 
 - 방송 중이면 마지막으로 방송 중인 걸 본 시각(`seenAt`)을 남깁니다. 끊겼다가 1분 안에 다시 켜서 앞 방송의 종료를 놓치면, 그 시각을 종료 시각으로 추정하고(`closeApprox`) 화면에 "약"을 붙입니다.
 - 다시보기는 남지 않을 수도 있어 **보조 수단**으로만 씁니다. 10분마다 최근 다시보기를 보고, 기록에 없는 방송을 추가하거나 추정한 종료 시각을 정확한 값으로 고칩니다.
 - 방송 중이면 매분 시청자 수로 방송별 요약(`viewers`: 최고·평균·누적)을 갱신하고, 5분마다(3·8·13…분) 시청자 수를 `viewer_samples` 테이블에 한 행씩 남깁니다(그래프용). 시청자 수를 숨긴 방송(`cvExposure: false`)이거나 형식이 이상하면 세지 않을 뿐 수집은 계속합니다. 표본은 기록 저장과 같은 D1 batch로 넣어 호출 수를 늘리지 않습니다.
+- 하루 한 번(KST 00:01, 실패하면 12:01) 채널 팔로워 수를 `follower_snapshots` 테이블에 날짜별로 남깁니다(`worker/followers.js`). 방송 수집과 따로 돌아서, 실패해도 경고만 남기고 수집에는 영향이 없습니다. 사이트에는 내보내지 않습니다.
 - D1에는 바뀐 게 있을 때만, 읽은 뒤 다른 실행이 바꾸지 않았을 때만 씁니다.
 - D1에 기록이 없으면 빈 기록을 새로 만들지 않고 실패합니다. 지난 기록이 사라지고 그게 백업까지 번지는 것을 막기 위해서입니다.
 

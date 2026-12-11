@@ -26,7 +26,7 @@ export const isKst = (s) => typeof s === 'string' && KST_RE.test(s) && roundTrip
 // 치지직이 응답 없이 멈춰도 실행이 15분(cron 한도)까지 붙잡혀 1분 수집이 쌓이지 않도록 끊는다
 export const FETCH_TIMEOUT_MS = 10_000;
 
-async function fetchContent(fetchImpl, url, name) {
+export async function fetchContent(fetchImpl, url, name) {
   const res = await fetchImpl(url, { headers: { 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`${name} HTTP ${res.status}`);
   const body = await res.json();
