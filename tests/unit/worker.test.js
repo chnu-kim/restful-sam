@@ -1,22 +1,36 @@
 import { describe, expect, it, vi } from 'vitest';
 import worker from '../../worker/index.js';
-import { BACKFILL_EVERY_MIN, BACKFILL_PHASE_MIN, collect, loadDoc, saveDoc } from '../../worker/run.js';
+import { BACKFILL_EVERY_MIN, BACKFILL_PHASE_MIN, SAMPLE_EVERY_MIN, SAMPLE_PHASE_MIN, collect, loadDoc, saveDoc } from '../../worker/run.js';
 import { emptyData } from '../../worker/collect.js';
 import { CARD_EVERY_MIN } from '../../worker/card.js';
 
-// D1 스텁: docs 테이블 하나를 Map으로 흉내 낸다. UPDATE는 WHERE value = ? 조건까지 지킨다
+// D1 스텁: docs 테이블을 Map으로, viewer_samples를 at 키 Map으로 흉내 낸다. UPDATE는 WHERE value = ? 조건까지 지킨다.
+// batch는 실제 D1처럼 한 트랜잭션이라, 하나라도 실패하면(failInsert) 앞의 쓰기도 되돌린다
+const UPDATE_SQL = 'UPDATE docs SET value = ? WHERE key = ? AND value = ?';
+const INSERT_SQL = 'INSERT OR IGNORE INTO viewer_samples (at, open_date, viewers) VALUES (?, ?, ?)';
 function fakeDb(initial) {
   const rows = new Map(initial ? [['streams', JSON.stringify(initial)]] : []);
+  const samples = new Map();
   const db = {
     rows,
+    samples,
     writes: 0,
+    batches: 0,
+    failInsert: false,
     // 읽은 직후 다른 실행이 끼어드는 상황을 흉내 낼 때 쓴다
     beforeWrite: null,
     prepare: (sql) => ({
       bind: (...args) => ({
         first: async () => (rows.has(args[0]) ? { value: rows.get(args[0]) } : null),
         run: async () => {
-          expect(sql).toBe('UPDATE docs SET value = ? WHERE key = ? AND value = ?');
+          if (sql === INSERT_SQL) {
+            if (db.failInsert) throw new Error('no such table: viewer_samples');
+            const [at, openDate, viewers] = args;
+            if (samples.has(at)) return { meta: { changes: 0 } };
+            samples.set(at, { openDate, viewers });
+            return { meta: { changes: 1 } };
+          }
+          expect(sql).toBe(UPDATE_SQL);
           db.beforeWrite?.();
           const [value, key, prev] = args;
           if (rows.get(key) !== prev) return { meta: { changes: 0 } };
@@ -26,6 +40,20 @@ function fakeDb(initial) {
         },
       }),
     }),
+    batch: async (stmts) => {
+      db.batches++;
+      const before = { rows: new Map(rows), samples: new Map(samples), writes: db.writes };
+      try {
+        const out = [];
+        for (const s of stmts) out.push(await s.run());
+        return out;
+      } catch (e) {
+        rows.clear(); before.rows.forEach((v, k) => rows.set(k, v));
+        samples.clear(); before.samples.forEach((v, k) => samples.set(k, v));
+        db.writes = before.writes;
+        throw e;
+      }
+    },
   };
   return db;
 }
@@ -67,7 +95,7 @@ describe('collect', () => {
     const first = await collect(env, { fetchImpl: chzzk(CLOSED), now: NOW, log });
     expect(first.changed).toBe(true);
     expect(first.data).toMatchObject({ since: '2026-10-01', checkedDays: ['2026-10-02'], live: false });
-    expect(JSON.parse(log.mock.lastCall[0])).toEqual({ message: '갱신됨', status: 'CLOSE', openDate: CLOSED.openDate, live: false });
+    expect(JSON.parse(log.mock.lastCall[0])).toEqual({ message: '갱신됨', status: 'CLOSE', openDate: CLOSED.openDate, live: false, viewers: null });
     const second = await collect(env, { fetchImpl: chzzk(CLOSED), now: NOW + 60000, log });
     expect(second.changed).toBe(false);
     expect(env.DB.writes).toBe(1);
@@ -125,6 +153,65 @@ describe('collect', () => {
     const minutes = Array.from({ length: 120 }, (_, m) => m).filter((m) => m % BACKFILL_EVERY_MIN === BACKFILL_PHASE_MIN);
     expect(minutes).toHaveLength(120 / BACKFILL_EVERY_MIN);
     expect(minutes.filter((m) => m % CARD_EVERY_MIN === 0)).toEqual([]);
+  });
+
+  describe('시청자 표본', () => {
+    // 03:03 UTC = 12:03 KST, 표본 찍는 분
+    const SAMPLE_NOW = Date.parse('2026-10-02T03:03:00Z');
+    const WATCHED = { ...OPEN, concurrentUserCount: 42, accumulateCount: 300 };
+
+    it(`${SAMPLE_EVERY_MIN}분에 한 번, 보충과 다른 분에 찍는다`, () => {
+      const minutes = Array.from({ length: 60 }, (_, m) => m).filter((m) => m % SAMPLE_EVERY_MIN === SAMPLE_PHASE_MIN);
+      expect(minutes).toHaveLength(60 / SAMPLE_EVERY_MIN);
+      expect(minutes.filter((m) => m % BACKFILL_EVERY_MIN === BACKFILL_PHASE_MIN)).toEqual([]);
+    });
+
+    it('방송 중 표본 시각이면 기록 저장과 같은 batch로 넣는다', async () => {
+      const env = { DB: fakeDb(emptyData('2026-10-01')) };
+      const log = vi.fn();
+      await collect(env, { fetchImpl: chzzk(WATCHED), now: SAMPLE_NOW, log });
+      expect(env.DB.batches).toBe(1);
+      expect([...env.DB.samples]).toEqual([['2026-10-02 12:03:00', { openDate: OPEN.openDate, viewers: 42 }]]);
+      expect(JSON.parse(log.mock.calls[0][0]).viewers).toBe(42);
+    });
+
+    it('표본 시각이 아니거나, 방송 중이 아니거나, 시청자 수를 숨겼으면 찍지 않는다', async () => {
+      for (const [live, now] of [
+        [WATCHED, NOW],
+        [{ ...CLOSED, concurrentUserCount: 23 }, SAMPLE_NOW],
+        [{ ...WATCHED, cvExposure: false }, SAMPLE_NOW],
+      ]) {
+        const env = { DB: fakeDb(emptyData('2026-10-01')) };
+        await collect(env, { fetchImpl: chzzk(live), now, log: vi.fn() });
+        expect(env.DB.samples.size).toBe(0);
+        expect(env.DB.batches).toBe(0);
+      }
+    });
+
+    it('기록이 그대로여도 표본은 따로 넣는다', async () => {
+      const env = { DB: fakeDb(emptyData('2026-10-01')) };
+      await collect(env, { fetchImpl: chzzk(WATCHED), now: SAMPLE_NOW, log: vi.fn() });
+      env.DB.samples.clear();
+      // 같은 분에 다시 돌면 기록은 같지만 표본은 넣는다 (겹쳐 넣어도 하나만 남는다)
+      const r = await collect(env, { fetchImpl: chzzk(WATCHED), now: SAMPLE_NOW, log: vi.fn() });
+      expect(r.changed).toBe(false);
+      expect(env.DB.samples.size).toBe(1);
+    });
+
+    it('batch가 실패하면 기록도 저장되지 않는다 (한 트랜잭션)', async () => {
+      const env = { DB: fakeDb(emptyData('2026-10-01')) };
+      env.DB.failInsert = true;
+      await expect(collect(env, { fetchImpl: chzzk(WATCHED), now: SAMPLE_NOW, log: vi.fn() })).rejects.toThrow('viewer_samples');
+      expect(env.DB.writes).toBe(0);
+    });
+
+    it('표본과 함께 저장할 때도 다른 실행이 먼저 썼으면 덮어쓰지 않는다', async () => {
+      const db = fakeDb(emptyData('2026-10-01'));
+      const { raw } = await loadDoc(db);
+      db.rows.set('streams', JSON.stringify(emptyData('2026-09-30')));
+      expect(await saveDoc(db, emptyData('2026-10-02'), raw, { at: '2026-10-02 12:03:00', openDate: OPEN.openDate, viewers: 1 })).toBe(false);
+      expect((await loadDoc(db)).data.since).toBe('2026-09-30');
+    });
   });
 
   it('보충 시각이면 다시보기로 놓친 방송을 더한다', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  CHANNEL_ID, DEFAULT_API_URL, DEFAULT_SERVICE_BASE, FETCH_TIMEOUT_MS, MAX_DETAIL_CALLS, applyLiveStatus, backfillFromReplays, emptyData,
+  CHANNEL_ID, DEFAULT_API_URL, DEFAULT_SERVICE_BASE, FETCH_TIMEOUT_MS, MAX_DETAIL_CALLS, applyLiveStatus, backfillFromReplays, emptyData, liveViewers,
   fetchLiveStatus, formatKst, parseKst, todayKst, validateData,
 } from '../../worker/collect.js';
 
@@ -149,6 +149,43 @@ describe('applyLiveStatus', () => {
     // 방송이 정상 종료로 잡히면 seenAt 없이 정확한 종료 시각으로 바뀐다
     const c = applyLiveStatus(b, { ...OPEN, status: 'CLOSE', openDate: '2026-10-02 20:15:00', closeDate: '2026-10-02 23:00:00', liveTitle: 'B' }, '2026-10-02', '2026-10-02T14:01:00.000Z');
     expect(c.streams[1]).toEqual({ openDate: '2026-10-02 20:15:00', closeDate: '2026-10-02 23:00:00', title: 'B', category: 'talk' });
+  });
+
+  describe('시청자 요약', () => {
+    const at = (kst) => new Date(parseKst(kst)).toISOString();
+    const watched = (n, extra = {}) => ({ ...OPEN, concurrentUserCount: n, accumulateCount: 100 + n, ...extra });
+
+    it('방송 중 매번 최고·합계·횟수·누적을 쌓고, 끝난 뒤에도 남는다', () => {
+      let d = applyLiveStatus(base, watched(10), '2026-10-02', at('2026-10-02 20:01:00'));
+      d = applyLiveStatus(d, watched(30), '2026-10-02', at('2026-10-02 20:02:00'));
+      d = applyLiveStatus(d, watched(20), '2026-10-02', at('2026-10-02 20:03:00'));
+      expect(d.streams[0].viewers).toEqual({ peak: 30, peakAt: '2026-10-02 20:02:00', sum: 60, count: 3, accumulated: 120 });
+      // 끝난 뒤 live-status가 주는 시청자 수(마지막 값)는 세지 않고, 최종 누적만 받는다
+      const closed = { ...OPEN, status: 'CLOSE', closeDate: '2026-10-02 21:00:00', concurrentUserCount: 99, accumulateCount: 150 };
+      d = applyLiveStatus(d, closed, '2026-10-02', at('2026-10-02 21:01:00'));
+      expect(d.streams[0].viewers).toEqual({ peak: 30, peakAt: '2026-10-02 20:02:00', sum: 60, count: 3, accumulated: 150 });
+      expect(applyLiveStatus(d, closed, '2026-10-02', at('2026-10-02 21:02:00'))).toEqual(d);
+    });
+
+    it('같은 분에 다시 돌면 두 번 세지 않는다', () => {
+      const a = applyLiveStatus(base, watched(10), '2026-10-02', at('2026-10-02 20:01:00'));
+      expect(applyLiveStatus(a, watched(50), '2026-10-02', at('2026-10-02 20:01:00')).streams[0].viewers).toMatchObject({ peak: 10, count: 1 });
+    });
+
+    it('종료를 놓쳐 추정 종료로 바뀌어도 요약은 남는다', () => {
+      const a = applyLiveStatus(base, watched(10), '2026-10-02', at('2026-10-02 20:09:00'));
+      const b = applyLiveStatus(a, watched(5, { openDate: '2026-10-02 20:15:00' }), '2026-10-02', at('2026-10-02 20:16:00'));
+      expect(b.streams[0]).toMatchObject({ closeApprox: true, viewers: { peak: 10, count: 1 } });
+      expect(b.streams[1].viewers).toMatchObject({ peak: 5, count: 1 });
+    });
+
+    it('숨긴 값이거나 형식이 이상하면 세지 않고, 수집도 멈추지 않는다', () => {
+      for (const live of [watched(10, { cvExposure: false }), watched('10'), watched(-1), watched(1.5), { ...OPEN }]) {
+        expect(applyLiveStatus(base, live, '2026-10-02', at('2026-10-02 20:01:00')).streams[0]).not.toHaveProperty('viewers');
+      }
+      expect(liveViewers(watched(0))).toBe(0);
+      expect(liveViewers({ ...watched(3), status: 'CLOSE' })).toBeNull();
+    });
   });
 
   describe('방송 중 카테고리 변경', () => {
