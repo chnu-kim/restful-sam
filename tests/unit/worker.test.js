@@ -1,19 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
 import worker from '../../worker/index.js';
 import { BACKFILL_EVERY_MIN, BACKFILL_PHASE_MIN, SAMPLE_EVERY_MIN, SAMPLE_PHASE_MIN, collect, loadDoc, saveDoc } from '../../worker/run.js';
-import { emptyData } from '../../worker/collect.js';
+import { CHANNEL_ID, emptyData } from '../../worker/collect.js';
 import { CARD_EVERY_MIN } from '../../worker/card.js';
 
 // D1 스텁: docs 테이블을 Map으로, viewer_samples를 at 키 Map으로 흉내 낸다. UPDATE는 WHERE value = ? 조건까지 지킨다.
 // batch는 실제 D1처럼 한 트랜잭션이라, 하나라도 실패하면(failInsert) 앞의 쓰기도 되돌린다
 const UPDATE_SQL = 'UPDATE docs SET value = ? WHERE key = ? AND value = ?';
 const INSERT_SQL = 'INSERT OR IGNORE INTO viewer_samples (at, open_date, viewers) VALUES (?, ?, ?)';
+const FOLLOWER_SQL = 'INSERT OR IGNORE INTO follower_snapshots (date, taken_at, count) VALUES (?, ?, ?)';
 function fakeDb(initial) {
   const rows = new Map(initial ? [['streams', JSON.stringify(initial)]] : []);
   const samples = new Map();
+  const followers = new Map();
   const db = {
     rows,
     samples,
+    followers,
     writes: 0,
     batches: 0,
     failInsert: false,
@@ -23,6 +26,11 @@ function fakeDb(initial) {
       bind: (...args) => ({
         first: async () => (rows.has(args[0]) ? { value: rows.get(args[0]) } : null),
         run: async () => {
+          if (sql === FOLLOWER_SQL) {
+            const [date, takenAt, count] = args;
+            if (!followers.has(date)) followers.set(date, { takenAt, count });
+            return { meta: { changes: 1 } };
+          }
           if (sql === INSERT_SQL) {
             if (db.failInsert) throw new Error('no such table: viewer_samples');
             const [at, openDate, viewers] = args;
@@ -254,12 +262,35 @@ describe('Worker 핸들러', () => {
 
   it('예약 실행은 그 시각으로 수집해 waitUntil에 맡긴다', async () => {
     const env = { DB: fakeDb(emptyData('2026-10-01')) };
-    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(chzzk(CLOSED));
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    // NOW(12:01 KST)는 팔로워를 찍는 분이기도 하다
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      url.endsWith(`/channels/${CHANNEL_ID}`) ? jsonResponse({ code: 200, content: { followerCount: 1167 } }) : jsonResponse({ code: 200, content: CLOSED }),
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const waits = [];
     await worker.scheduled({ scheduledTime: NOW }, env, { waitUntil: (p) => waits.push(p) });
     await Promise.all(waits);
     expect(JSON.parse(env.DB.rows.get('streams')).checkedDays).toContain('2026-10-02');
+    expect(env.DB.followers.get('2026-10-02')).toEqual({ takenAt: '2026-10-02 12:01:00', count: 1167 });
+    expect(log.mock.calls.map(([m]) => JSON.parse(m).message)).toContain('팔로워 기록');
     spy.mockRestore();
+    log.mockRestore();
+  });
+
+  it('팔로워 기록이 실패해도 방송 수집은 저장되고 경고만 남는다', async () => {
+    const env = { DB: fakeDb(emptyData('2026-10-01')) };
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      url.endsWith(`/channels/${CHANNEL_ID}`) ? new Response('', { status: 503 }) : jsonResponse({ code: 200, content: CLOSED }),
+    );
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const waits = [];
+    await worker.scheduled({ scheduledTime: NOW }, env, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    expect(JSON.parse(env.DB.rows.get('streams')).checkedDays).toContain('2026-10-02');
+    expect(env.DB.followers.size).toBe(0);
+    expect(warn.mock.calls.map(([m]) => JSON.parse(m).message)).toContain('팔로워 기록 실패');
+    spy.mockRestore();
+    warn.mockRestore();
   });
 });
