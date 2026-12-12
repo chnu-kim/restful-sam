@@ -8,12 +8,13 @@ const MIGRATIONS = new URL('../../migrations/', import.meta.url);
 export function sqliteD1() {
   const sqlite = new DatabaseSync(':memory:');
   for (const f of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) sqlite.exec(readFileSync(new URL(f, MIGRATIONS), 'utf8'));
+  let inBatch = false;
   const db = {
     sqlite,
     // 기록 문서(docs)에 실제로 쓴 횟수, batch 횟수
     writes: 0,
     batches: 0,
-    // 기록 문서를 쓰기 직전에 부른다 (읽은 직후 다른 실행이 끼어드는 상황을 흉내 낼 때)
+    // 기록 문서를 쓰기 직전(batch면 시작 직전)에 부른다 (읽은 직후 다른 실행이 끼어드는 상황을 흉내 낼 때)
     beforeWrite: null,
     // 이 문자열이 든 SQL을 실패시킨다 (테이블이 없는 상황 등)
     failOn: null,
@@ -31,7 +32,7 @@ export function sqliteD1() {
           run: async () => {
             if (db.failOn && sql.includes(db.failOn)) throw new Error(`D1_ERROR: ${db.failOn}`);
             const isDocWrite = sql.startsWith('UPDATE docs');
-            if (isDocWrite) db.beforeWrite?.();
+            if (isDocWrite && !inBatch) await db.beforeWrite?.();
             const changes = Number(sqlite.prepare(sql).run(...args).changes);
             if (isDocWrite && changes) db.writes++;
             return { meta: { changes } };
@@ -41,7 +42,9 @@ export function sqliteD1() {
     }),
     batch: async (stmts) => {
       db.batches++;
+      await db.beforeWrite?.();
       const writes = db.writes;
+      inBatch = true;
       sqlite.exec('BEGIN');
       try {
         const out = [];
@@ -52,6 +55,8 @@ export function sqliteD1() {
         sqlite.exec('ROLLBACK');
         db.writes = writes;
         throw e;
+      } finally {
+        inBatch = false;
       }
     },
   };

@@ -197,6 +197,21 @@ describe('collect', () => {
       expect(stats(env.DB)).toEqual([]);
     });
 
+    it('저장이 거절된 옛 실행은 요약을 건드리지 않는다 (종료 뒤 최종값을 덮지 않도록)', async () => {
+      const env = { DB: fakeDb(emptyData('2026-10-01')) };
+      await run(env, watched(10), NOW); // 12:01 방송 중
+      // 12:02 실행이 늦어지는 사이 12:03 실행이 종료와 최종 누적을 먼저 저장한다
+      const closed = { ...OPEN, status: 'CLOSE', closeDate: '2026-10-02 20:30:00', accumulateCount: 999 };
+      env.DB.beforeWrite = async () => {
+        env.DB.beforeWrite = null;
+        await run(env, closed, NOW + 2 * MIN);
+      };
+      const late = await run(env, watched(50), NOW + MIN);
+      expect(late.changed).toBe(false);
+      expect(stats(env.DB)[0]).toMatchObject({ peak: 10, count: 1, accumulated: 999 });
+      expect(JSON.parse(env.DB.doc()).live).toBe(false);
+    });
+
     it('함께 저장할 때도 다른 실행이 먼저 썼으면 기록을 덮어쓰지 않는다', async () => {
       const db = fakeDb(emptyData('2026-10-01'));
       const { raw } = await loadDoc(db);

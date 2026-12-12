@@ -43,8 +43,9 @@ export async function collect(env, { fetchImpl = fetch, now = Date.now(), servic
       warn(JSON.stringify({ message: '다시보기 보충 실패', error: e.message }));
     }
   }
-  const { viewers, withSave, sample } = viewerWrites(env.DB, live, now);
-  let changed = JSON.stringify(next) !== doc.raw;
+  const nextRaw = JSON.stringify(next);
+  const { viewers, withSave, sample } = viewerWrites(env.DB, live, now, nextRaw);
+  let changed = nextRaw !== doc.raw;
   if (changed && !(await saveDoc(env.DB, next, doc.raw, sample ? [...withSave, sample] : withSave))) {
     warn(JSON.stringify({ message: '그 사이 다른 실행이 기록을 바꿔 이번 결과는 저장하지 않습니다' }));
     changed = false;
