@@ -270,8 +270,6 @@ describe('Worker 핸들러', () => {
     expect(JSON.parse(env.DB.doc()).checkedDays).toContain('2026-10-02');
     expect(env.DB.all('SELECT * FROM follower_snapshots')).toEqual([{ date: '2026-10-02', taken_at: '2026-10-02 12:01:00', count: 1167 }]);
     expect(log.mock.calls.map(([m]) => JSON.parse(m).message)).toContain('팔로워 기록');
-    spy.mockRestore();
-    log.mockRestore();
   });
 
   it('팔로워 기록이 실패해도 방송 수집은 저장되고 경고만 남는다', async () => {
@@ -287,7 +285,5 @@ describe('Worker 핸들러', () => {
     expect(JSON.parse(env.DB.doc()).checkedDays).toContain('2026-10-02');
     expect(env.DB.all('SELECT * FROM follower_snapshots')).toEqual([]);
     expect(warn.mock.calls.map(([m]) => JSON.parse(m).message)).toContain('팔로워 기록 실패');
-    spy.mockRestore();
-    warn.mockRestore();
   });
 });

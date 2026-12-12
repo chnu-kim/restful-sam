@@ -179,10 +179,13 @@ describe('loadFonts', () => {
 
   it('폰트 요청이 끝나지 않으면 기다리다 넘어간다', async () => {
     vi.useFakeTimers();
-    const done = loadFonts({ load: () => new Promise(() => {}) }, 'x');
-    await vi.advanceTimersByTimeAsync(FONT_TIMEOUT_MS);
-    await expect(done).resolves.toBeUndefined();
-    vi.useRealTimers();
+    try {
+      const done = loadFonts({ load: () => new Promise(() => {}) }, 'x');
+      await vi.advanceTimersByTimeAsync(FONT_TIMEOUT_MS);
+      await expect(done).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('폰트 API가 없거나 실패해도 넘어간다', async () => {

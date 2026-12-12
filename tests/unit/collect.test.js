@@ -67,13 +67,9 @@ describe('fetchLiveStatus', () => {
   it(`응답이 ${FETCH_TIMEOUT_MS / 1000}초 안에 없으면 끊는다`, async () => {
     // AbortSignal.timeout은 가짜 타이머로 앞당길 수 없어, 시간이 다 된 신호를 돌려주게 해 연결만 확인한다
     const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort(new DOMException('timed out', 'TimeoutError')));
-    try {
-      const hang = vi.fn((_, { signal }) => (signal.aborted ? Promise.reject(signal.reason) : new Promise(() => {})));
-      await expect(fetchLiveStatus(hang)).rejects.toThrow('timed out');
-      expect(spy).toHaveBeenCalledWith(FETCH_TIMEOUT_MS);
-    } finally {
-      spy.mockRestore();
-    }
+    const hang = vi.fn((_, { signal }) => (signal.aborted ? Promise.reject(signal.reason) : new Promise(() => {})));
+    await expect(fetchLiveStatus(hang)).rejects.toThrow('timed out');
+    expect(spy).toHaveBeenCalledWith(FETCH_TIMEOUT_MS);
   });
 
   it('네트워크 오류를 그대로 전파한다', async () => {

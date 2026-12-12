@@ -188,7 +188,6 @@ describe('servePage', () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('<meta property="og:title" content="삼덕이 휴방 체크">');
     expect(JSON.parse(warn.mock.calls[0][0])).toEqual({ message: '링크 카드 메타 실패', error: 'D1 끊김' });
-    warn.mockRestore();
   });
 
   it('자산을 못 받으면 그 응답을 그대로 넘긴다', async () => {
@@ -249,8 +248,6 @@ describe('Worker 라우팅', () => {
     await Promise.all(waits);
     expect(env.BROWSER.quickAction).toHaveBeenCalledTimes(1);
     expect(env.DB.sqls.filter((s) => s.startsWith('SELECT'))).toHaveLength(1);
-    fetchSpy.mockRestore();
-    log.mockRestore();
   });
 
   it('예약 실행은 수집이 실패해도 저장된 기록으로 카드를 갱신한다', async () => {
@@ -265,8 +262,5 @@ describe('Worker 라우팅', () => {
     expect(env.BROWSER.quickAction).toHaveBeenCalledTimes(1);
     expect(env.DB.latest()).not.toBeNull();
     await Promise.allSettled(waits);
-    fetchSpy.mockRestore();
-    log.mockRestore();
-    warn.mockRestore();
   });
 });
