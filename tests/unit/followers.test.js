@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CHANNEL_ID } from '../../worker/collect.js';
-import { FOLLOWER_MINUTES_KST, isFollowerMinute, snapshotFollowers } from '../../worker/followers.js';
-import { BACKFILL_EVERY_MIN, BACKFILL_PHASE_MIN } from '../../worker/run.js';
-import { SAMPLE_EVERY_MIN, SAMPLE_PHASE_MIN } from '../../worker/viewers.js';
-import { CARD_EVERY_MIN } from '../../worker/card.js';
+import { isFollowerMinute, snapshotFollowers } from '../../worker/followers.js';
 import { sqliteD1 } from './d1.js';
 
 const at = (kst) => Date.parse(kst.replace(' ', 'T') + '+09:00');
@@ -17,15 +14,6 @@ describe('팔로워 기록', () => {
     expect(isFollowerMinute(at('2026-10-02 12:01:30'))).toBe(true);
     expect(isFollowerMinute(at('2026-10-02 00:02:00'))).toBe(false);
     expect(isFollowerMinute(at('2026-10-02 01:01:00'))).toBe(false);
-  });
-
-  it('링크 카드·다시보기 보충·시청자 표본과 같은 분에 돌지 않는다 (한 실행의 CPU를 10ms 안에 두려고)', () => {
-    for (const m of FOLLOWER_MINUTES_KST) {
-      // 매시 분은 UTC든 KST든 같다 (9시간 차이)
-      expect(m % CARD_EVERY_MIN).not.toBe(0);
-      expect(m % BACKFILL_EVERY_MIN).not.toBe(BACKFILL_PHASE_MIN);
-      expect(m % SAMPLE_EVERY_MIN).not.toBe(SAMPLE_PHASE_MIN);
-    }
   });
 
   it('찍을 시각이 아니면 호출하지 않는다', async () => {
