@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import worker from '../../worker/index.js';
 import { CARD_HEIGHT, CARD_WIDTH, KEEP_CARDS, cardHtml, cardKey, cardView, updateCard } from '../../worker/card.js';
 import { PAGE_HEADERS, serveCardImage, servePage } from '../../worker/page.js';
+import { sqliteD1 } from './d1.js';
 
 // 2026-10-19 12:00 KST (짝수 분이라 카드 갱신 차례)
 const NOW = Date.parse('2026-10-19T03:00:00Z');
@@ -21,37 +22,16 @@ const DATA = {
 };
 const withStreams = (...extra) => ({ ...DATA, streams: [...DATA.streams, ...extra] });
 
-// D1 스텁: docs의 방송 기록과 og_cards(key별 카드). sqls에 실행한 SQL을 남긴다
+// 실제 마이그레이션을 적용한 SQLite에 방송 기록과 찍어 둔 카드를 넣는다
 function cardDb(data, cards = []) {
-  const db = { cards: new Map(cards.map((c) => [c.key, c])), sqls: [] };
-  const newest = () => [...db.cards.values()].sort((a, b) => b.renderedAt.localeCompare(a.renderedAt));
-  db.latest = () => newest()[0] ?? null;
-  const stmt = (sql, args = []) => ({
-    bind: (...a) => stmt(sql, a),
-    first: async () => {
-      if (sql.startsWith('SELECT value, (SELECT key FROM og_cards ORDER BY rendered_at DESC LIMIT 1) AS card_key FROM docs')) {
-        return data ? { value: JSON.stringify(data), card_key: db.latest()?.key ?? null } : null;
-      }
-      if (sql === 'SELECT key FROM og_cards ORDER BY rendered_at DESC LIMIT 1') return db.latest() && { key: db.latest().key };
-      if (sql === 'SELECT png FROM og_cards ORDER BY rendered_at DESC LIMIT 1') return db.latest() && { png: db.latest().png };
-      if (sql === 'SELECT png FROM og_cards WHERE key = ?') return db.cards.has(args[0]) ? { png: db.cards.get(args[0]).png } : null;
-      throw new Error(`예상 못 한 SQL: ${sql}`);
-    },
-    run: async () => {
-      if (sql.startsWith('UPDATE docs SET value')) {
-        data = JSON.parse(args[0]);
-      } else if (sql.startsWith('INSERT OR REPLACE INTO og_cards')) {
-        const [key, png, renderedAt] = args;
-        // D1은 BLOB을 숫자 배열로 돌려준다
-        db.cards.set(key, { key, png: [...new Uint8Array(png)], renderedAt });
-      } else if (sql.startsWith('DELETE FROM og_cards WHERE key NOT IN')) {
-        const keep = new Set(newest().slice(0, args[0]).map((c) => c.key));
-        for (const key of db.cards.keys()) if (!keep.has(key)) db.cards.delete(key);
-      } else throw new Error(`예상 못 한 SQL: ${sql}`);
-      return { meta: { changes: 1 } };
-    },
-  });
-  db.prepare = (sql) => (db.sqls.push(sql), stmt(sql));
+  const db = sqliteD1();
+  if (data) db.setDoc(JSON.stringify(data));
+  for (const c of cards) db.sqlite.prepare('INSERT INTO og_cards (key, png, rendered_at) VALUES (?, ?, ?)').run(c.key, new Uint8Array(c.png), c.renderedAt);
+  db.cardKeys = () => db.all('SELECT key FROM og_cards').map((r) => r.key);
+  db.latest = () => {
+    const [r] = db.all('SELECT key, png, rendered_at FROM og_cards ORDER BY rendered_at DESC LIMIT 1');
+    return r ? { key: r.key, png: [...r.png], renderedAt: r.rendered_at } : null;
+  };
   return db;
 }
 
@@ -128,7 +108,14 @@ describe('updateCard', () => {
     const old = Array.from({ length: KEEP_CARDS }, (_, i) => card(`old${i}`, [i], `2026-10-18T00:${String(i).padStart(2, '0')}:00.000Z`));
     const env = { DB: cardDb(DATA, old), BROWSER: browser() };
     const key = await updateCard(env, { now: NOW, log: vi.fn() });
-    expect([...env.DB.cards.keys()].sort()).toEqual([key, ...old.slice(1).map((c) => c.key)].sort());
+    expect(env.DB.cardKeys().sort()).toEqual([key, ...old.slice(1).map((c) => c.key)].sort());
+  });
+
+  it('예전에 찍은 카드로 돌아오면 다시 찍고 그 줄을 최신으로 바꾼다', async () => {
+    const key = await cardKey(cardHtml(cardView(DATA, NOW)));
+    const env = { DB: cardDb(DATA, [card(key, [1], '2026-10-18T00:00:00.000Z'), card('b', [2], '2026-10-19T00:00:00.000Z')]), BROWSER: browser() };
+    expect(await updateCard(env, { now: NOW, log: vi.fn() })).toBe(key);
+    expect(env.DB.latest()).toEqual({ key, png: [...PNG], renderedAt: new Date(NOW).toISOString() });
   });
 
   it('넘겨받은 기록이 있으면 그것으로 그린다', async () => {

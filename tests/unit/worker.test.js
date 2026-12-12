@@ -30,6 +30,15 @@ describe('loadDoc / saveDoc', () => {
     expect(await loadDoc(fakeDb(d))).toEqual({ raw: JSON.stringify(d), data: d, cardKey: null });
   });
 
+  it('가장 최근에 찍은 링크 카드 key를 같은 쿼리로 읽는다', async () => {
+    const db = fakeDb(emptyData('2026-10-01'));
+    const card = db.sqlite.prepare('INSERT INTO og_cards (key, png, rendered_at) VALUES (?, ?, ?)');
+    card.run('new', new Uint8Array([1]), '2026-10-19T00:00:00.000Z');
+    card.run('old', new Uint8Array([1]), '2026-10-18T00:00:00.000Z');
+    expect((await loadDoc(db)).cardKey).toBe('new');
+    expect(db.sqls).toHaveLength(1);
+  });
+
   it('읽은 뒤 바뀌지 않았을 때만 쓴다', async () => {
     const db = fakeDb(emptyData('2026-10-01'));
     const { raw } = await loadDoc(db);
