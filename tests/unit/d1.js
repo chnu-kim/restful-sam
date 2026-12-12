@@ -1,6 +1,7 @@
 // 테스트용 D1: node:sqlite 메모리 DB에 migrations/를 차례로 적용해, 실제 SQL(upsert·INSERT OR IGNORE 등)을 그대로 돌린다.
 // D1처럼 bind에 undefined가 오면 거부하고, batch는 한 트랜잭션이라 하나라도 실패하면 모두 되돌린다.
-// D1은 BLOB으로 ArrayBuffer를 받지만 node:sqlite는 오류 없이 NULL로 넣으므로 Uint8Array로 바꿔 넘긴다
+// D1은 BLOB으로 ArrayBuffer를 받지만 node:sqlite는 오류 없이 NULL로 넣으므로 Uint8Array로 바꿔 넘기고,
+// 읽을 때는 D1처럼 BLOB을 숫자 배열로 돌려준다 (node:sqlite는 Uint8Array로 준다)
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -54,7 +55,7 @@ export function sqliteD1() {
       first: async () => {
         db.sqls.push(sql);
         const row = sqlite.prepare(sql).get(...args);
-        return row ? { ...row } : null;
+        return row ? Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Uint8Array ? [...v] : v])) : null;
       },
       run: async () => {
         db.sqls.push(sql);
