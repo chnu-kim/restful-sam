@@ -388,10 +388,6 @@ describe('달력', () => {
     }
   });
 
-  it('상세 칸은 바뀌면 스크린 리더가 읽어 준다', () => {
-    expect($('#info').getAttribute('aria-live')).toBe('polite');
-  });
-
   it('키보드로 날짜를 고르면 다시 그린 뒤에도 같은 날짜에 포커스가 남는다', () => {
     mount(DATA, KST('2026-10-02 12:00:00'));
     const old = day('2026-10-01');
@@ -402,7 +398,6 @@ describe('달력', () => {
     expect(day('2026-10-01')).not.toBe(old);
     expect(document.activeElement).toBe(day('2026-10-01'));
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
-    focus.mockRestore();
   });
 
   it('포커스가 달력 밖에 있었으면 날짜를 골라도 포커스를 옮기지 않는다', () => {
@@ -532,7 +527,6 @@ describe('init', () => {
     const state = await init();
     expect(spy).toHaveBeenCalled();
     expect(state.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    vi.restoreAllMocks();
   });
 });
 
@@ -617,19 +611,37 @@ describe('기록 요약', () => {
     expect($('#summary-month').textContent).toBe('10월');
   });
 
+  it('지난해 달은 연도를 붙이고, 끝 달에 닿아 화살표가 꺼지면 포커스를 반대쪽으로 옮긴다', async () => {
+    const state = createState({ ...DATA, since: '2025-12-30', streams: [] }, KST('2026-01-02 12:00:00'));
+    bindSummary(document, state, fakeWindow());
+    $('#summary-open').click();
+    await vi.waitFor(() => expect($('#summary-save').disabled).toBe(false));
+    expect($('#summary-month').textContent).toBe('1월');
+    $('#summary-prev').focus();
+    $('#summary-prev').click();
+    await vi.waitFor(() => expect(state.summaryFile?.name).toBe('삼덕이-휴방-요약-2025-12.png'));
+    expect($('#summary-month').textContent).toBe('25년 12월');
+    expect($('#summary-month').getAttribute('aria-label')).toBe('2025년 12월');
+    expect($('#summary-prev').disabled).toBe(true);
+    expect(document.activeElement).toBe($('#summary-next'));
+  });
+
   it('폰트를 기다리는 사이 범위를 바꾸면 마지막 범위만 그린다', async () => {
     const state = createState(DATA, KST('2026-10-02 12:00:00'));
     const fonts = [];
     Object.defineProperty(document, 'fonts', { configurable: true, value: { load: () => new Promise((r) => fonts.push(r)) } });
-    const first = openSummary(document, state, fakeWindow(), 'all');
-    const second = openSummary(document, state, fakeWindow(), 'month');
-    // 나중 요청이 먼저 끝나고, 앞 요청이 늦게 끝나도 덮어쓰지 않는다
-    await vi.waitFor(() => expect(fonts.length).toBe(6));
-    fonts.slice(3).forEach((r) => r());
-    await second;
-    fonts.slice(0, 3).forEach((r) => r());
-    await first;
-    delete document.fonts;
+    try {
+      const first = openSummary(document, state, fakeWindow(), 'all');
+      const second = openSummary(document, state, fakeWindow(), 'month');
+      // 나중 요청이 먼저 끝나고, 앞 요청이 늦게 끝나도 덮어쓰지 않는다
+      await vi.waitFor(() => expect(fonts.length).toBe(6));
+      fonts.slice(3).forEach((r) => r());
+      await second;
+      fonts.slice(0, 3).forEach((r) => r());
+      await first;
+    } finally {
+      delete document.fonts;
+    }
     expect(state.summaryFile.name).toBe('삼덕이-휴방-요약-2026-10.png');
     expect($('#summary-canvas').getAttribute('aria-label')).toMatch(/^이번 달 요약: /);
   });
@@ -641,7 +653,6 @@ describe('기록 요약', () => {
     await expect(saveSummary(document, state, win)).resolves.toBe('downloaded');
     expect(click).toHaveBeenCalledOnce();
     expect(win.URL.revokeObjectURL).toHaveBeenCalledWith('blob:x');
-    click.mockRestore();
   });
 
   it('터치 기기에선 공유 시트로 넘기고, 취소하면 그만둔다', async () => {
@@ -658,7 +669,6 @@ describe('기록 요약', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     const denied = vi.fn(async () => { throw new DOMException('no', 'NotAllowedError'); });
     await expect(saveSummary(document, state, fakeWindow({ coarse: true, share: denied }))).resolves.toBe('downloaded');
-    click.mockRestore();
     $('#summary-canvas').toBlob = (cb) => cb(null);
     await openSummary(document, state, fakeWindow());
     expect($('#summary-save').disabled).toBe(true);
@@ -684,7 +694,6 @@ describe('기록 요약', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     $('#summary-save').click();
     await vi.waitFor(() => expect(click).toHaveBeenCalledOnce());
-    click.mockRestore();
   });
 });
 

@@ -6,6 +6,7 @@ import { formatKst, liveAccumulated, liveViewers } from './collect.js';
 // 링크 카드(짝수 분)와는 반쯤 겹칠 수밖에 없지만, 다시보기 보충(5·15·25…분)과는 겹치지 않게 3·8·13…분에 찍는다
 export const SAMPLE_EVERY_MIN = 5;
 export const SAMPLE_PHASE_MIN = 3;
+export const isSampleMinute = (now) => Math.floor(now / 60000) % SAMPLE_EVERY_MIN === SAMPLE_PHASE_MIN;
 
 // 표본은 찍은 분(at)이 키라 겹친 실행이 같이 넣어도 하나만 남는다
 export const SAMPLE_SQL = 'INSERT OR IGNORE INTO viewer_samples (at, open_date, viewers) VALUES (?, ?, ?)';
@@ -41,7 +42,7 @@ export function viewerWrites(db, live, now, savedRaw) {
   let sample = null;
   if (live.openDate && viewers !== null) {
     withSave.push(db.prepare(STATS_SQL).bind(live.openDate, viewers, at, viewers, accumulated, at, savedRaw));
-    if (minute % SAMPLE_EVERY_MIN === SAMPLE_PHASE_MIN) sample = db.prepare(SAMPLE_SQL).bind(at, live.openDate, viewers);
+    if (isSampleMinute(now)) sample = db.prepare(SAMPLE_SQL).bind(at, live.openDate, viewers);
   } else if (live.openDate && live.status !== 'OPEN' && accumulated !== null) {
     withSave.push(db.prepare(FINAL_SQL).bind(accumulated, live.openDate, savedRaw));
   }

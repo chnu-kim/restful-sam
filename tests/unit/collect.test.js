@@ -67,13 +67,9 @@ describe('fetchLiveStatus', () => {
   it(`응답이 ${FETCH_TIMEOUT_MS / 1000}초 안에 없으면 끊는다`, async () => {
     // AbortSignal.timeout은 가짜 타이머로 앞당길 수 없어, 시간이 다 된 신호를 돌려주게 해 연결만 확인한다
     const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort(new DOMException('timed out', 'TimeoutError')));
-    try {
-      const hang = vi.fn((_, { signal }) => (signal.aborted ? Promise.reject(signal.reason) : new Promise(() => {})));
-      await expect(fetchLiveStatus(hang)).rejects.toThrow('timed out');
-      expect(spy).toHaveBeenCalledWith(FETCH_TIMEOUT_MS);
-    } finally {
-      spy.mockRestore();
-    }
+    const hang = vi.fn((_, { signal }) => (signal.aborted ? Promise.reject(signal.reason) : new Promise(() => {})));
+    await expect(fetchLiveStatus(hang)).rejects.toThrow('timed out');
+    expect(spy).toHaveBeenCalledWith(FETCH_TIMEOUT_MS);
   });
 
   it('네트워크 오류를 그대로 전파한다', async () => {
@@ -355,6 +351,15 @@ describe('backfillFromReplays', () => {
       const next = await backfillFromReplays(data, { fetchImpl: f, serviceBase: BASE });
       expect(next.streams).toHaveLength(2);
       expect(next.streams[0]).toEqual({ openDate: '2026-10-02 20:00:00', closeDate: '2026-10-02 20:10:01', title: 'A', category: null });
+    });
+
+    it('2분 안에 종료 시각을 모르는 방송이 둘이면 시작 시각이 가장 가까운 쪽을 채운다', async () => {
+      // A(20:00)가 끊겨 20:01:30에 다시 켰다가(A2) 또 끊김. 다시보기 상세는 20:01:00 시작
+      const two = { ...data, streams: [data.streams[0], { ...data.streams[0], openDate: '2026-10-02 20:01:30', title: 'A2' }, data.streams[1]] };
+      const f = replayFetch([replay(1, '2026-10-02 20:11:30', 600)], { 1: { liveOpenDate: '2026-10-02 20:01:00' } });
+      const next = await backfillFromReplays(two, { fetchImpl: f, serviceBase: BASE });
+      expect(next.streams[0]).toEqual(two.streams[0]);
+      expect(next.streams[1]).toEqual({ openDate: '2026-10-02 20:01:30', closeDate: '2026-10-02 20:11:00', title: 'A2', category: null });
     });
 
     it('근처의 다른 방송 다시보기면 건드리지 않는다', async () => {

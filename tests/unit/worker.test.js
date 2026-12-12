@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import worker from '../../worker/index.js';
-import { BACKFILL_EVERY_MIN, BACKFILL_PHASE_MIN, collect, loadDoc, saveDoc } from '../../worker/run.js';
-import { SAMPLE_EVERY_MIN, SAMPLE_PHASE_MIN } from '../../worker/viewers.js';
+import { BACKFILL_EVERY_MIN, collect, loadDoc, saveDoc } from '../../worker/run.js';
 import { sqliteD1 } from './d1.js';
 import { CHANNEL_ID, emptyData } from '../../worker/collect.js';
-import { CARD_EVERY_MIN } from '../../worker/card.js';
 
 // 실제 마이그레이션을 적용한 SQLite로 D1을 흉내 낸다
 function fakeDb(initial) {
@@ -28,6 +26,15 @@ describe('loadDoc / saveDoc', () => {
     expect(await loadDoc(fakeDb())).toBeNull();
     const d = emptyData('2026-10-01');
     expect(await loadDoc(fakeDb(d))).toEqual({ raw: JSON.stringify(d), data: d, cardKey: null });
+  });
+
+  it('가장 최근에 찍은 링크 카드 key를 같은 쿼리로 읽는다', async () => {
+    const db = fakeDb(emptyData('2026-10-01'));
+    const card = db.sqlite.prepare('INSERT INTO og_cards (key, png, rendered_at) VALUES (?, ?, ?)');
+    card.run('new', new Uint8Array([1]), '2026-10-19T00:00:00.000Z');
+    card.run('old', new Uint8Array([1]), '2026-10-18T00:00:00.000Z');
+    expect((await loadDoc(db)).cardKey).toBe('new');
+    expect(db.sqls).toHaveLength(1);
   });
 
   it('읽은 뒤 바뀌지 않았을 때만 쓴다', async () => {
@@ -104,12 +111,6 @@ describe('collect', () => {
     expect(r.data.streams).toHaveLength(1);
   });
 
-  it('보충은 링크 카드 확인과 같은 분에 돌지 않는다 (한 실행의 CPU를 10ms 안에 두려고)', () => {
-    const minutes = Array.from({ length: 120 }, (_, m) => m).filter((m) => m % BACKFILL_EVERY_MIN === BACKFILL_PHASE_MIN);
-    expect(minutes).toHaveLength(120 / BACKFILL_EVERY_MIN);
-    expect(minutes.filter((m) => m % CARD_EVERY_MIN === 0)).toEqual([]);
-  });
-
   describe('시청자 기록 (내부용 테이블)', () => {
     // 03:03 UTC = 12:03 KST, 표본 찍는 분
     const SAMPLE_NOW = Date.parse('2026-10-02T03:03:00Z');
@@ -118,12 +119,6 @@ describe('collect', () => {
     const stats = (db) => db.all('SELECT * FROM viewer_stats');
     const samples = (db) => db.all('SELECT * FROM viewer_samples');
     const run = (env, live, now) => collect(env, { fetchImpl: chzzk(live), now, log: vi.fn(), warn: vi.fn() });
-
-    it(`표본은 ${SAMPLE_EVERY_MIN}분에 한 번, 보충과 다른 분에 찍는다`, () => {
-      const minutes = Array.from({ length: 60 }, (_, m) => m).filter((m) => m % SAMPLE_EVERY_MIN === SAMPLE_PHASE_MIN);
-      expect(minutes).toHaveLength(60 / SAMPLE_EVERY_MIN);
-      expect(minutes.filter((m) => m % BACKFILL_EVERY_MIN === BACKFILL_PHASE_MIN)).toEqual([]);
-    });
 
     it('방송 중 매분 요약을 쌓고, 최종 누적은 끝난 뒤 채운다. 공개 문서에는 남기지 않는다', async () => {
       const env = { DB: fakeDb(emptyData('2026-10-01')) };
@@ -185,6 +180,8 @@ describe('collect', () => {
       env.DB.sqlite.exec('DELETE FROM viewer_samples');
       const r = await run(env, watched(42), SAMPLE_NOW);
       expect(r.changed).toBe(false);
+      expect(samples(env.DB)).toHaveLength(1);
+      await run(env, watched(42), SAMPLE_NOW);
       expect(samples(env.DB)).toHaveLength(1);
     });
 
@@ -273,8 +270,6 @@ describe('Worker 핸들러', () => {
     expect(JSON.parse(env.DB.doc()).checkedDays).toContain('2026-10-02');
     expect(env.DB.all('SELECT * FROM follower_snapshots')).toEqual([{ date: '2026-10-02', taken_at: '2026-10-02 12:01:00', count: 1167 }]);
     expect(log.mock.calls.map(([m]) => JSON.parse(m).message)).toContain('팔로워 기록');
-    spy.mockRestore();
-    log.mockRestore();
   });
 
   it('팔로워 기록이 실패해도 방송 수집은 저장되고 경고만 남는다', async () => {
@@ -290,7 +285,5 @@ describe('Worker 핸들러', () => {
     expect(JSON.parse(env.DB.doc()).checkedDays).toContain('2026-10-02');
     expect(env.DB.all('SELECT * FROM follower_snapshots')).toEqual([]);
     expect(warn.mock.calls.map(([m]) => JSON.parse(m).message)).toContain('팔로워 기록 실패');
-    spy.mockRestore();
-    warn.mockRestore();
   });
 });

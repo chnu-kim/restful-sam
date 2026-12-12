@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import worker from '../../worker/index.js';
 import { CARD_HEIGHT, CARD_WIDTH, KEEP_CARDS, cardHtml, cardKey, cardView, updateCard } from '../../worker/card.js';
 import { PAGE_HEADERS, serveCardImage, servePage } from '../../worker/page.js';
+import { sqliteD1 } from './d1.js';
 
 // 2026-10-19 12:00 KST (짝수 분이라 카드 갱신 차례)
 const NOW = Date.parse('2026-10-19T03:00:00Z');
@@ -21,37 +22,16 @@ const DATA = {
 };
 const withStreams = (...extra) => ({ ...DATA, streams: [...DATA.streams, ...extra] });
 
-// D1 스텁: docs의 방송 기록과 og_cards(key별 카드). sqls에 실행한 SQL을 남긴다
+// 실제 마이그레이션을 적용한 SQLite에 방송 기록과 찍어 둔 카드를 넣는다
 function cardDb(data, cards = []) {
-  const db = { cards: new Map(cards.map((c) => [c.key, c])), sqls: [] };
-  const newest = () => [...db.cards.values()].sort((a, b) => b.renderedAt.localeCompare(a.renderedAt));
-  db.latest = () => newest()[0] ?? null;
-  const stmt = (sql, args = []) => ({
-    bind: (...a) => stmt(sql, a),
-    first: async () => {
-      if (sql.startsWith('SELECT value, (SELECT key FROM og_cards ORDER BY rendered_at DESC LIMIT 1) AS card_key FROM docs')) {
-        return data ? { value: JSON.stringify(data), card_key: db.latest()?.key ?? null } : null;
-      }
-      if (sql === 'SELECT key FROM og_cards ORDER BY rendered_at DESC LIMIT 1') return db.latest() && { key: db.latest().key };
-      if (sql === 'SELECT png FROM og_cards ORDER BY rendered_at DESC LIMIT 1') return db.latest() && { png: db.latest().png };
-      if (sql === 'SELECT png FROM og_cards WHERE key = ?') return db.cards.has(args[0]) ? { png: db.cards.get(args[0]).png } : null;
-      throw new Error(`예상 못 한 SQL: ${sql}`);
-    },
-    run: async () => {
-      if (sql.startsWith('UPDATE docs SET value')) {
-        data = JSON.parse(args[0]);
-      } else if (sql.startsWith('INSERT OR REPLACE INTO og_cards')) {
-        const [key, png, renderedAt] = args;
-        // D1은 BLOB을 숫자 배열로 돌려준다
-        db.cards.set(key, { key, png: [...new Uint8Array(png)], renderedAt });
-      } else if (sql.startsWith('DELETE FROM og_cards WHERE key NOT IN')) {
-        const keep = new Set(newest().slice(0, args[0]).map((c) => c.key));
-        for (const key of db.cards.keys()) if (!keep.has(key)) db.cards.delete(key);
-      } else throw new Error(`예상 못 한 SQL: ${sql}`);
-      return { meta: { changes: 1 } };
-    },
-  });
-  db.prepare = (sql) => (db.sqls.push(sql), stmt(sql));
+  const db = sqliteD1();
+  if (data) db.setDoc(JSON.stringify(data));
+  for (const c of cards) db.sqlite.prepare('INSERT INTO og_cards (key, png, rendered_at) VALUES (?, ?, ?)').run(c.key, new Uint8Array(c.png), c.renderedAt);
+  db.cardKeys = () => db.all('SELECT key FROM og_cards').map((r) => r.key);
+  db.latest = () => {
+    const [r] = db.all('SELECT key, png, rendered_at FROM og_cards ORDER BY rendered_at DESC LIMIT 1');
+    return r ? { key: r.key, png: [...r.png], renderedAt: r.rendered_at } : null;
+  };
   return db;
 }
 
@@ -97,6 +77,21 @@ describe('cardView', () => {
   });
 });
 
+describe('cardHtml 분기', () => {
+  it('방송 중이면 점을 찍고, 지난 방송일 칸은 방송 시간만큼 채운다', () => {
+    const data = { ...withStreams(stream('2026-10-01 10:00:00', '2026-10-01 16:00:00'), stream('2026-10-19 11:30:00', null)), live: true, liveCheckedAt: new Date(NOW).toISOString() };
+    const html = cardHtml(cardView(data, NOW));
+    expect(html).toContain('<div class="headline"><span class="dot"></span>방송 중</div>');
+    expect(html).toContain('<div class="c on"><i style="height:25%"></i></div>');
+  });
+
+  it('방송 기록이 하나도 없으면 부제 없이 그린다', () => {
+    const v = cardView({ ...DATA, streams: [] }, NOW);
+    expect(v.sub).toBe('');
+    expect(cardHtml(v)).not.toContain('class="sub"');
+  });
+});
+
 describe('cardHtml / cardKey', () => {
   it('문구를 이스케이프하고, 내용이 같으면 key도 같다', async () => {
     const view = { ...cardView(DATA, NOW), sub: '<b>"x"</b>' };
@@ -128,7 +123,20 @@ describe('updateCard', () => {
     const old = Array.from({ length: KEEP_CARDS }, (_, i) => card(`old${i}`, [i], `2026-10-18T00:${String(i).padStart(2, '0')}:00.000Z`));
     const env = { DB: cardDb(DATA, old), BROWSER: browser() };
     const key = await updateCard(env, { now: NOW, log: vi.fn() });
-    expect([...env.DB.cards.keys()].sort()).toEqual([key, ...old.slice(1).map((c) => c.key)].sort());
+    expect(env.DB.cardKeys().sort()).toEqual([key, ...old.slice(1).map((c) => c.key)].sort());
+  });
+
+  it('예전에 찍은 카드로 돌아오면 다시 찍고 그 줄을 최신으로 바꾼다', async () => {
+    const key = await cardKey(cardHtml(cardView(DATA, NOW)));
+    const env = { DB: cardDb(DATA, [card(key, [1], '2026-10-18T00:00:00.000Z'), card('b', [2], '2026-10-19T00:00:00.000Z')]), BROWSER: browser() };
+    expect(await updateCard(env, { now: NOW, log: vi.fn() })).toBe(key);
+    expect(env.DB.latest()).toEqual({ key, png: [...PNG], renderedAt: new Date(NOW).toISOString() });
+  });
+
+  it('넘겨받은 기록도 D1의 기록도 없으면 찍지 않는다', async () => {
+    const env = { DB: cardDb(null), BROWSER: browser() };
+    expect(await updateCard(env, { now: NOW })).toBeNull();
+    expect(env.BROWSER.quickAction).not.toHaveBeenCalled();
   });
 
   it('넘겨받은 기록이 있으면 그것으로 그린다', async () => {
@@ -201,7 +209,6 @@ describe('servePage', () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('<meta property="og:title" content="삼덕이 휴방 체크">');
     expect(JSON.parse(warn.mock.calls[0][0])).toEqual({ message: '링크 카드 메타 실패', error: 'D1 끊김' });
-    warn.mockRestore();
   });
 
   it('자산을 못 받으면 그 응답을 그대로 넘긴다', async () => {
@@ -262,8 +269,20 @@ describe('Worker 라우팅', () => {
     await Promise.all(waits);
     expect(env.BROWSER.quickAction).toHaveBeenCalledTimes(1);
     expect(env.DB.sqls.filter((s) => s.startsWith('SELECT'))).toHaveLength(1);
-    fetchSpy.mockRestore();
-    log.mockRestore();
+  });
+
+  it('예약 실행에서 카드 찍기가 실패해도 수집은 저장되고 경고만 남는다', async () => {
+    const env = { DB: cardDb(DATA), BROWSER: browser(() => new Response('limit', { status: 429 })) };
+    const live = { status: 'CLOSE', openDate: '2026-10-19 09:00:00', closeDate: '2026-10-19 10:00:00', liveTitle: '아침', liveCategoryValue: 'talk' };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ code: 200, content: live })));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const waits = [];
+    await worker.scheduled({ scheduledTime: NOW }, env, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    expect(JSON.parse(env.DB.doc()).streams.at(-1).openDate).toBe('2026-10-19 09:00:00');
+    expect(env.DB.latest()).toBeNull();
+    expect(warn.mock.calls.map(([m]) => JSON.parse(m))).toContainEqual({ message: '링크 카드 갱신 실패', error: '카드 스크린샷 HTTP 429: limit' });
   });
 
   it('예약 실행은 수집이 실패해도 저장된 기록으로 카드를 갱신한다', async () => {
@@ -278,8 +297,5 @@ describe('Worker 라우팅', () => {
     expect(env.BROWSER.quickAction).toHaveBeenCalledTimes(1);
     expect(env.DB.latest()).not.toBeNull();
     await Promise.allSettled(waits);
-    fetchSpy.mockRestore();
-    log.mockRestore();
-    warn.mockRestore();
   });
 });
