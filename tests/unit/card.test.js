@@ -77,6 +77,21 @@ describe('cardView', () => {
   });
 });
 
+describe('cardHtml 분기', () => {
+  it('방송 중이면 점을 찍고, 지난 방송일 칸은 방송 시간만큼 채운다', () => {
+    const data = { ...withStreams(stream('2026-10-01 10:00:00', '2026-10-01 16:00:00'), stream('2026-10-19 11:30:00', null)), live: true, liveCheckedAt: new Date(NOW).toISOString() };
+    const html = cardHtml(cardView(data, NOW));
+    expect(html).toContain('<div class="headline"><span class="dot"></span>방송 중</div>');
+    expect(html).toContain('<div class="c on"><i style="height:25%"></i></div>');
+  });
+
+  it('방송 기록이 하나도 없으면 부제 없이 그린다', () => {
+    const v = cardView({ ...DATA, streams: [] }, NOW);
+    expect(v.sub).toBe('');
+    expect(cardHtml(v)).not.toContain('class="sub"');
+  });
+});
+
 describe('cardHtml / cardKey', () => {
   it('문구를 이스케이프하고, 내용이 같으면 key도 같다', async () => {
     const view = { ...cardView(DATA, NOW), sub: '<b>"x"</b>' };
@@ -116,6 +131,12 @@ describe('updateCard', () => {
     const env = { DB: cardDb(DATA, [card(key, [1], '2026-10-18T00:00:00.000Z'), card('b', [2], '2026-10-19T00:00:00.000Z')]), BROWSER: browser() };
     expect(await updateCard(env, { now: NOW, log: vi.fn() })).toBe(key);
     expect(env.DB.latest()).toEqual({ key, png: [...PNG], renderedAt: new Date(NOW).toISOString() });
+  });
+
+  it('넘겨받은 기록도 D1의 기록도 없으면 찍지 않는다', async () => {
+    const env = { DB: cardDb(null), BROWSER: browser() };
+    expect(await updateCard(env, { now: NOW })).toBeNull();
+    expect(env.BROWSER.quickAction).not.toHaveBeenCalled();
   });
 
   it('넘겨받은 기록이 있으면 그것으로 그린다', async () => {
@@ -248,6 +269,20 @@ describe('Worker 라우팅', () => {
     await Promise.all(waits);
     expect(env.BROWSER.quickAction).toHaveBeenCalledTimes(1);
     expect(env.DB.sqls.filter((s) => s.startsWith('SELECT'))).toHaveLength(1);
+  });
+
+  it('예약 실행에서 카드 찍기가 실패해도 수집은 저장되고 경고만 남는다', async () => {
+    const env = { DB: cardDb(DATA), BROWSER: browser(() => new Response('limit', { status: 429 })) };
+    const live = { status: 'CLOSE', openDate: '2026-10-19 09:00:00', closeDate: '2026-10-19 10:00:00', liveTitle: '아침', liveCategoryValue: 'talk' };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ code: 200, content: live })));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const waits = [];
+    await worker.scheduled({ scheduledTime: NOW }, env, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    expect(JSON.parse(env.DB.doc()).streams.at(-1).openDate).toBe('2026-10-19 09:00:00');
+    expect(env.DB.latest()).toBeNull();
+    expect(warn.mock.calls.map(([m]) => JSON.parse(m))).toContainEqual({ message: '링크 카드 갱신 실패', error: '카드 스크린샷 HTTP 429: limit' });
   });
 
   it('예약 실행은 수집이 실패해도 저장된 기록으로 카드를 갱신한다', async () => {

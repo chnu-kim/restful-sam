@@ -353,6 +353,15 @@ describe('backfillFromReplays', () => {
       expect(next.streams[0]).toEqual({ openDate: '2026-10-02 20:00:00', closeDate: '2026-10-02 20:10:01', title: 'A', category: null });
     });
 
+    it('2분 안에 종료 시각을 모르는 방송이 둘이면 시작 시각이 가장 가까운 쪽을 채운다', async () => {
+      // A(20:00)가 끊겨 20:01:30에 다시 켰다가(A2) 또 끊김. 다시보기 상세는 20:01:00 시작
+      const two = { ...data, streams: [data.streams[0], { ...data.streams[0], openDate: '2026-10-02 20:01:30', title: 'A2' }, data.streams[1]] };
+      const f = replayFetch([replay(1, '2026-10-02 20:11:30', 600)], { 1: { liveOpenDate: '2026-10-02 20:01:00' } });
+      const next = await backfillFromReplays(two, { fetchImpl: f, serviceBase: BASE });
+      expect(next.streams[0]).toEqual(two.streams[0]);
+      expect(next.streams[1]).toEqual({ openDate: '2026-10-02 20:01:30', closeDate: '2026-10-02 20:11:00', title: 'A2', category: null });
+    });
+
     it('근처의 다른 방송 다시보기면 건드리지 않는다', async () => {
       const f = replayFetch([replay(2, '2026-10-02 23:00:00', 9900)], { 2: { liveOpenDate: '2026-10-02 20:15:00' } });
       expect(await backfillFromReplays(data, { fetchImpl: f, serviceBase: BASE })).toBe(data);

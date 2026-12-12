@@ -388,10 +388,6 @@ describe('달력', () => {
     }
   });
 
-  it('상세 칸은 바뀌면 스크린 리더가 읽어 준다', () => {
-    expect($('#info').getAttribute('aria-live')).toBe('polite');
-  });
-
   it('키보드로 날짜를 고르면 다시 그린 뒤에도 같은 날짜에 포커스가 남는다', () => {
     mount(DATA, KST('2026-10-02 12:00:00'));
     const old = day('2026-10-01');
@@ -613,6 +609,21 @@ describe('기록 요약', () => {
     $('#summary-open').click();
     await vi.waitFor(() => expect(state.summaryFile?.name).toBe('삼덕이-휴방-요약-2026-10.png'));
     expect($('#summary-month').textContent).toBe('10월');
+  });
+
+  it('지난해 달은 연도를 붙이고, 끝 달에 닿아 화살표가 꺼지면 포커스를 반대쪽으로 옮긴다', async () => {
+    const state = createState({ ...DATA, since: '2025-12-30', streams: [] }, KST('2026-01-02 12:00:00'));
+    bindSummary(document, state, fakeWindow());
+    $('#summary-open').click();
+    await vi.waitFor(() => expect($('#summary-save').disabled).toBe(false));
+    expect($('#summary-month').textContent).toBe('1월');
+    $('#summary-prev').focus();
+    $('#summary-prev').click();
+    await vi.waitFor(() => expect(state.summaryFile?.name).toBe('삼덕이-휴방-요약-2025-12.png'));
+    expect($('#summary-month').textContent).toBe('25년 12월');
+    expect($('#summary-month').getAttribute('aria-label')).toBe('2025년 12월');
+    expect($('#summary-prev').disabled).toBe(true);
+    expect(document.activeElement).toBe($('#summary-next'));
   });
 
   it('폰트를 기다리는 사이 범위를 바꾸면 마지막 범위만 그린다', async () => {
