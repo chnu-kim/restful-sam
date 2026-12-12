@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
+import { FONT_TIMEOUT_MS } from '../../public/src/summary.js';
 
 const REAL_DATA = JSON.parse(readFileSync(join(import.meta.dirname, '../../data/streams.json'), 'utf8'));
 const KST = (s) => new Date(s.replace(' ', 'T') + '+09:00');
@@ -25,6 +26,9 @@ async function open(page, { data = BASE, now = '2026-10-02 12:00:00', status = 2
 }
 
 const day = (page, d) => page.locator(`[data-d="${d}"]`);
+// 요약은 웹폰트를 최대 FONT_TIMEOUT_MS 기다린 뒤 그리고 PNG를 만들어야 저장 버튼이 켜진다.
+// 폰트를 Google Fonts에서 실제로 받으므로 느린 CI에서도 기다릴 만큼 여유를 둔다
+const SAVE_READY = { timeout: FONT_TIMEOUT_MS + 5000 };
 
 test('실제 저장된 데이터: 9/24·9/25 방송, 9/26~10/1 휴방', async ({ page }) => {
   expect(REAL_DATA.since <= '2026-09-24').toBe(true);
@@ -126,22 +130,24 @@ for (const width of [360, 1024]) {
 test('기본은 시스템 테마, 버튼을 누를 때마다 라이트 → 다크 → 시스템, 고른 테마는 새로고침해도 유지', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
   await open(page);
-  const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const body = page.locator('body');
+  const DARK = 'rgb(20, 20, 19)';
+  const LIGHT = 'rgb(246, 245, 241)';
   const btn = page.locator('#theme');
-  expect(await bg()).toBe('rgb(20, 20, 19)'); // 기기 설정(다크)
+  await expect(body).toHaveCSS('background-color', DARK); // 기기 설정(다크)
   await expect(btn).toHaveAttribute('aria-label', '테마: 시스템');
   await btn.click();
-  expect(await bg()).toBe('rgb(246, 245, 241)');
+  await expect(body).toHaveCSS('background-color', LIGHT);
   await page.reload();
-  expect(await bg()).toBe('rgb(246, 245, 241)');
+  await expect(body).toHaveCSS('background-color', LIGHT);
   await expect(btn).toHaveAttribute('aria-label', '테마: 라이트');
   await btn.click();
-  expect(await bg()).toBe('rgb(20, 20, 19)');
+  await expect(body).toHaveCSS('background-color', DARK);
   await expect(btn).toHaveAttribute('aria-label', '테마: 다크');
   await btn.click();
   await expect(btn).toHaveAttribute('aria-label', '테마: 시스템');
   await page.emulateMedia({ colorScheme: 'light' }); // 시스템이면 기기 설정 변경을 따라간다
-  expect(await bg()).toBe('rgb(246, 245, 241)');
+  await expect(body).toHaveCSS('background-color', LIGHT);
   await page.reload();
   await expect(btn).toHaveAttribute('aria-label', '테마: 시스템');
 });
@@ -319,7 +325,7 @@ test('이번 달 요약을 열어 PNG로 저장하고 전체로 바꿀 수 있�
   await open(page);
   await page.locator('#summary-open').click();
   await expect(page.locator('#summary')).toBeVisible();
-  await expect(page.locator('#summary-save')).toBeEnabled();
+  await expect(page.locator('#summary-save')).toBeEnabled(SAVE_READY);
   await expect(page.locator('#summary-canvas')).toHaveAttribute('aria-label', '이번 달 요약: 2026.10.01 ~ 2026.10.02, 방송 0일, 휴방 1일, 휴방률 100%');
   // 머리 줄(제목·범위·닫기)이 한 줄에 들어간다
   const head = await page.locator('.summary-head').evaluate((e) => ({ h: e.getBoundingClientRect().height, over: e.scrollWidth - e.clientWidth }));
@@ -336,7 +342,7 @@ test('이번 달 요약을 열어 PNG로 저장하고 전체로 바꿀 수 있�
   await expect(page.locator('#summary-canvas')).toHaveAttribute('aria-label', /^2026년 9월 요약: /);
   await page.locator('[data-scope="all"]').click();
   await expect(page.locator('#summary-canvas')).toHaveAttribute('aria-label', /^전체 기록 요약: /);
-  await expect(page.locator('#summary-save')).toBeEnabled();
+  await expect(page.locator('#summary-save')).toBeEnabled(SAVE_READY);
   const [all] = await Promise.all([page.waitForEvent('download'), page.locator('#summary-save').click()]);
   expect(all.suggestedFilename()).toBe('삼덕이-휴방-요약-전체-2026-10-02.png');
   await page.keyboard.press('Escape');
@@ -348,7 +354,7 @@ test('요약 미리보기가 스크롤 없이 화면 높이 안에 다 보인다
   await page.setViewportSize({ width: 1280, height: 600 });
   await open(page);
   await page.locator('#summary-open').click();
-  await expect(page.locator('#summary-save')).toBeEnabled();
+  await expect(page.locator('#summary-save')).toBeEnabled(SAVE_READY);
   const fit = await page.locator('#summary').evaluate((d) => ({ scroll: d.scrollHeight - d.clientHeight, bottom: d.getBoundingClientRect().bottom }));
   expect(fit.scroll).toBeLessThanOrEqual(0);
   expect(fit.bottom).toBeLessThanOrEqual(600);
@@ -367,5 +373,5 @@ test('웹폰트 요청이 멈춰도 요약을 그리고 저장할 수 있다', a
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#summary-open')).toBeEnabled();
   await page.locator('#summary-open').click();
-  await expect(page.locator('#summary-save')).toBeEnabled({ timeout: 8000 });
+  await expect(page.locator('#summary-save')).toBeEnabled(SAVE_READY);
 });
