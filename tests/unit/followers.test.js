@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CHANNEL_ID } from '../../worker/collect.js';
 import { FOLLOWER_MINUTES_KST, isFollowerMinute, snapshotFollowers } from '../../worker/followers.js';
-import { BACKFILL_EVERY_MIN, BACKFILL_PHASE_MIN, SAMPLE_EVERY_MIN, SAMPLE_PHASE_MIN } from '../../worker/run.js';
+import { BACKFILL_EVERY_MIN, BACKFILL_PHASE_MIN } from '../../worker/run.js';
+import { SAMPLE_EVERY_MIN, SAMPLE_PHASE_MIN } from '../../worker/viewers.js';
 import { CARD_EVERY_MIN } from '../../worker/card.js';
 
 const at = (kst) => Date.parse(kst.replace(' ', 'T') + '+09:00');

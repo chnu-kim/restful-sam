@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  CHANNEL_ID, DEFAULT_API_URL, DEFAULT_SERVICE_BASE, FETCH_TIMEOUT_MS, MAX_DETAIL_CALLS, applyLiveStatus, backfillFromReplays, emptyData, liveViewers,
+  CHANNEL_ID, DEFAULT_API_URL, DEFAULT_SERVICE_BASE, FETCH_TIMEOUT_MS, MAX_DETAIL_CALLS, applyLiveStatus, backfillFromReplays, emptyData, liveAccumulated, liveViewers,
   fetchLiveStatus, formatKst, parseKst, todayKst, validateData,
 } from '../../worker/collect.js';
 
@@ -151,40 +151,21 @@ describe('applyLiveStatus', () => {
     expect(c.streams[1]).toEqual({ openDate: '2026-10-02 20:15:00', closeDate: '2026-10-02 23:00:00', title: 'B', category: 'talk' });
   });
 
-  describe('시청자 요약', () => {
-    const at = (kst) => new Date(parseKst(kst)).toISOString();
-    const watched = (n, extra = {}) => ({ ...OPEN, concurrentUserCount: n, accumulateCount: 100 + n, ...extra });
+  describe('시청자 수 읽기 (기록은 내부용 테이블에, 공개 문서에는 남기지 않는다)', () => {
+    const watched = (n, extra = {}) => ({ ...OPEN, concurrentUserCount: n, accumulateCount: 100, ...extra });
 
-    it('방송 중 매번 최고·합계·횟수·누적을 쌓고, 끝난 뒤에도 남는다', () => {
-      let d = applyLiveStatus(base, watched(10), '2026-10-02', at('2026-10-02 20:01:00'));
-      d = applyLiveStatus(d, watched(30), '2026-10-02', at('2026-10-02 20:02:00'));
-      d = applyLiveStatus(d, watched(20), '2026-10-02', at('2026-10-02 20:03:00'));
-      expect(d.streams[0].viewers).toEqual({ peak: 30, peakAt: '2026-10-02 20:02:00', sum: 60, count: 3, accumulated: 120 });
-      // 끝난 뒤 live-status가 주는 시청자 수(마지막 값)는 세지 않고, 최종 누적만 받는다
-      const closed = { ...OPEN, status: 'CLOSE', closeDate: '2026-10-02 21:00:00', concurrentUserCount: 99, accumulateCount: 150 };
-      d = applyLiveStatus(d, closed, '2026-10-02', at('2026-10-02 21:01:00'));
-      expect(d.streams[0].viewers).toEqual({ peak: 30, peakAt: '2026-10-02 20:02:00', sum: 60, count: 3, accumulated: 150 });
-      expect(applyLiveStatus(d, closed, '2026-10-02', at('2026-10-02 21:02:00'))).toEqual(d);
-    });
-
-    it('같은 분에 다시 돌면 두 번 세지 않는다', () => {
-      const a = applyLiveStatus(base, watched(10), '2026-10-02', at('2026-10-02 20:01:00'));
-      expect(applyLiveStatus(a, watched(50), '2026-10-02', at('2026-10-02 20:01:00')).streams[0].viewers).toMatchObject({ peak: 10, count: 1 });
-    });
-
-    it('종료를 놓쳐 추정 종료로 바뀌어도 요약은 남는다', () => {
-      const a = applyLiveStatus(base, watched(10), '2026-10-02', at('2026-10-02 20:09:00'));
-      const b = applyLiveStatus(a, watched(5, { openDate: '2026-10-02 20:15:00' }), '2026-10-02', at('2026-10-02 20:16:00'));
-      expect(b.streams[0]).toMatchObject({ closeApprox: true, viewers: { peak: 10, count: 1 } });
-      expect(b.streams[1].viewers).toMatchObject({ peak: 5, count: 1 });
-    });
-
-    it('숨긴 값이거나 형식이 이상하면 세지 않고, 수집도 멈추지 않는다', () => {
-      for (const live of [watched(10, { cvExposure: false }), watched('10'), watched(-1), watched(1.5), { ...OPEN }]) {
-        expect(applyLiveStatus(base, live, '2026-10-02', at('2026-10-02 20:01:00')).streams[0]).not.toHaveProperty('viewers');
-      }
+    it('방송 중이고 보이는 정수일 때만 시청자 수로 본다', () => {
       expect(liveViewers(watched(0))).toBe(0);
-      expect(liveViewers({ ...watched(3), status: 'CLOSE' })).toBeNull();
+      for (const live of [{ ...watched(3), status: 'CLOSE' }, watched(3, { cvExposure: false }), watched('3'), watched(-1), watched(1.5), { ...OPEN }]) {
+        expect(liveViewers(live)).toBeNull();
+      }
+      expect(liveAccumulated({ status: 'CLOSE', accumulateCount: 7 })).toBe(7);
+      expect(liveAccumulated({ accumulateCount: '7' })).toBeNull();
+    });
+
+    it('applyLiveStatus는 시청자 정보를 문서에 넣지 않는다', () => {
+      const d = applyLiveStatus(base, watched(10), '2026-10-02', '2026-10-02T11:01:00.000Z');
+      expect(JSON.stringify(d)).not.toMatch(/viewers|accumulate|concurrent/);
     });
   });
 

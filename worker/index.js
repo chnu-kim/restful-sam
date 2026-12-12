@@ -1,6 +1,6 @@
 // Cloudflare Worker 진입 파일: 정적 페이지와 방송 기록(/data/streams.json)을 내보내고, 1분마다 방송 상태를 수집해 D1에 저장한다.
 // 첫 페이지(/)에는 링크 카드 메타와 canonical을 넣고 /sitemap.xml도 내보내며, 카드 이미지(/og.png)는 수집 뒤 내용이 바뀌었을 때 다시 찍는다.
-// 방송 중에는 시청자 요약과 5분마다의 시청자 표본도 남기고, 하루 한 번 팔로워 수를 찍는다.
+// 방송 중에는 시청자 요약과 5분마다의 시청자 표본을, 하루 한 번 팔로워 수를 D1 내부용 테이블에 남긴다.
 // 런타임은 이 파일의 export를 모두 핸들러로 보므로 default 외에는 export하지 않는다
 import { updateCard } from './card.js';
 import { snapshotFollowers } from './followers.js';

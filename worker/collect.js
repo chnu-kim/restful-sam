@@ -70,7 +70,7 @@ function categoryHistory(prev, stream, at) {
   return [...history, { from: at, category: stream.category }];
 }
 
-// 지금 시청자 수. 방송 중이 아니면 마지막 방송 값이 남아 있고, cvExposure가 false면 숨긴 값이라 쓰지 않는다.
+// 지금 시청자 수. 시청자 기록은 공개 문서가 아닌 D1 별도 테이블(run.js)에 둔다. 방송 중이 아니면 마지막 방송 값이 남아 있고, cvExposure가 false면 숨긴 값이라 쓰지 않는다.
 // 부가 정보라 형식이 이상하면 throw하지 않고 없는 것으로 본다
 export function liveViewers(live) {
   const n = live?.concurrentUserCount;
@@ -78,22 +78,10 @@ export function liveViewers(live) {
   return n;
 }
 
-// 방송별 시청자 요약: 최고(peak, 그 시각 peakAt), 평균을 낼 합계(sum)와 횟수(count), 누적 시청자(accumulated).
-// 매분 다시 만드는 방송 항목에 지난 값을 이어 붙인다. 바뀐 게 없으면 지난 값을 그대로 돌려준다.
-// 같은 분에 다시 돌면(직전 확인 시각 prevSeenAt과 같으면) 평균이 치우치지 않도록 세지 않는다
-function viewerSummary(prev, live, at, prevSeenAt) {
-  let v = prev ? { ...prev } : null;
-  const n = liveViewers(live);
-  if (n !== null && at !== prevSeenAt) {
-    v ??= { peak: n, peakAt: at, sum: 0, count: 0 };
-    if (n > v.peak) Object.assign(v, { peak: n, peakAt: at });
-    v.sum += n;
-    v.count += 1;
-  }
-  // 방송이 끝난 뒤에도 같은 방송의 최종 누적 시청자를 알려 주므로 OPEN이 아니어도 받는다
-  const acc = live.accumulateCount;
-  if (v && Number.isInteger(acc) && acc >= 0) v.accumulated = acc;
-  return v ?? undefined;
+// 누적 시청자. 방송이 끝난 뒤에도 같은 방송의 최종 값을 알려 주므로 OPEN이 아니어도 받는다. 형식이 이상하면 null
+export function liveAccumulated(live) {
+  const n = live?.accumulateCount;
+  return Number.isInteger(n) && n >= 0 ? n : null;
 }
 
 // checkedAt: 이번 수집 시각(ISO). 방송 중일 때만 남겨 페이지가 live 값의 신선도를 판단하게 한다.
@@ -124,8 +112,6 @@ export function applyLiveStatus(data, live, today, checkedAt = null) {
     const changedAt = stream.seenAt ?? stream.closeDate ?? formatKst(Date.parse(checkedAt ?? '') || Date.now());
     const categories = categoryHistory(next.streams[idx], stream, changedAt);
     if (categories) stream.categories = categories;
-    const viewers = viewerSummary(next.streams[idx]?.viewers, live, changedAt, next.streams[idx]?.seenAt);
-    if (viewers) stream.viewers = viewers;
     if (idx === -1) next.streams.push(stream);
     else next.streams[idx] = stream;
     // live-status는 마지막 방송만 알려준다. 그보다 먼저 시작해 아직 열려 있는 방송은 두 확인 사이에 끝난 것이다.
