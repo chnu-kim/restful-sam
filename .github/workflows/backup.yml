@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  # 방송 기록은 Cloudflare D1에만 있으므로, 하루 한 번 저장소의 data/streams.json으로 백업한다
+  # 방송 기록은 Cloudflare D1에만 있으므로, 하루 한 번 저장소의 data/streams.json으로 백업하고 1분 수집이 살아 있는지 점검한다
   backup:
     runs-on: ubuntu-latest
     steps:
@@ -34,3 +34,6 @@ jobs:
           git add data/streams.json
           git commit -m "data: $(TZ=Asia/Seoul date '+%Y-%m-%d') 방송 기록 백업"
           git push
+      # 백업을 남긴 뒤 점검한다. 수집이 멈췄으면 이 단계가 실패해 GitHub이 메일로 알린다 (사이트가 죽었으면 위 받기 단계에서 실패한다)
+      - name: 수집 상태 점검
+        run: node scripts/check-health.mjs /tmp/streams.json
