@@ -59,7 +59,9 @@ function normalize(data) {
   return { ...rest, checkedDays: [...checkedDays] };
 }
 
-const sortStreams = (streams) => streams.sort((a, b) => a.openDate.localeCompare(b.openDate));
+// openDate는 isKst로 확인한 고정 폭 'YYYY-MM-DD HH:MM:SS'라 문자열 비교가 곧 시간순이다.
+// localeCompare는 첫 호출에 ICU 정렬기를 만들어 매분 새로 뜨는 실행에서 CPU를 크게 먹으므로 쓰지 않는다
+const sortStreams = (streams) => streams.sort((a, b) => (a.openDate < b.openDate ? -1 : a.openDate > b.openDate ? 1 : 0));
 
 // 방송 중에 카테고리를 바꾸면 언제부터 무엇을 했는지(categories: [{ from, category }]) 남긴다.
 // 바뀐 적이 없으면 남기지 않고, 처음 바뀔 때 '시작부터 직전 카테고리'를 첫 구간으로 채운다. at: 바뀐 걸 확인한 시각(KST)
@@ -138,7 +140,7 @@ export const MAX_DETAIL_CALLS = 3;
 const SAME_DURATION_MS = 5 * 60 * 1000;
 
 // 종료 시각이 정확하지 않은 방송: 끝났는데 종료 시각을 모르거나(ended) 추정값(closeApprox)인 방송
-const needsClose = (s) => (s.ended && !s.closeDate) || s.closeApprox;
+export const needsClose = (s) => (s.ended && !s.closeDate) || s.closeApprox;
 
 // 다시보기는 남지 않을 수도 있어 보조 수단이다. 있으면 놓친 방송을 추가하고, 종료 시각이 정확하지 않은 방송을 고친다.
 // 시작 시각 추정(올린 시각 - 길이)이 아는 방송과 ±30분 이내이고 길이도 비슷하면 같은 방송으로 보고 건너뛴다.

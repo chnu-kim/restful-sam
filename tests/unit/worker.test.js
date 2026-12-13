@@ -219,6 +219,22 @@ describe('collect', () => {
     });
   });
 
+  it('방송 중에는 종료 시각을 고칠 방송이 없으면 보충을 건너뛴다 (CPU 여유가 적어서)', async () => {
+    const env = { DB: fakeDb(emptyData('2026-10-01')) };
+    const f = chzzk(OPEN);
+    const r = await collect(env, { fetchImpl: f, now: BACKFILL_NOW, log: vi.fn() });
+    expect(r.data.live).toBe(true);
+    expect(f.mock.calls.some(([u]) => u.includes('/videos'))).toBe(false);
+  });
+
+  it('방송 중이어도 끊겼다 다시 켜 종료 시각을 모르는 방송이 있으면 보충한다', async () => {
+    const ended = { openDate: '2026-10-02 10:00:00', closeDate: null, title: 'A', category: null, ended: true };
+    const env = { DB: fakeDb({ ...emptyData('2026-10-01'), streams: [ended] }) };
+    const f = chzzk({ ...OPEN, openDate: '2026-10-02 11:00:00' });
+    await collect(env, { fetchImpl: f, now: BACKFILL_NOW, log: vi.fn() });
+    expect(f.mock.calls.some(([u]) => u.includes('/videos'))).toBe(true);
+  });
+
   it('보충 시각이면 다시보기로 놓친 방송을 더한다', async () => {
     const env = { DB: fakeDb(emptyData('2026-09-24')) };
     const videos = { code: 200, content: { data: [{ videoNo: 1, videoType: 'REPLAY', publishDate: '2026-09-24 16:23:02', duration: 30092, videoTitle: 'v1' }] } };
